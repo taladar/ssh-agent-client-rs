@@ -29,6 +29,7 @@ use std::io::{Read, Write};
 #[cfg(target_family = "unix")]
 use std::os::unix::net::UnixStream;
 use std::path::Path;
+use std::time::Duration;
 
 mod codec;
 mod error;
@@ -53,6 +54,42 @@ pub struct Client {
 pub enum Identity<'a> {
     PublicKey(Box<Cow<'a, PublicKey>>),
     Certificate(Box<Cow<'a, Certificate>>),
+}
+
+/// Constraints that can be applied when adding an identity to the ssh-agent.
+///
+/// This enum is marked as `non_exhaustive` to allow for future additions of
+/// new constraint types without breaking existing code.
+#[non_exhaustive]
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub enum AddIdentityConstraint {
+    /// A lifetime constraint, indicating the number of seconds the key
+    /// should remain in the agent.
+    Lifetime(Duration),
+    /// A confirm constraint, indicating that the agent should confirm
+    /// any use of the key with the user.
+    Confirm,
+}
+
+impl AddIdentityConstraint {
+    const SSH_AGENT_CONSTRAIN_LIFETIME: u8 = 1;
+    const SSH_AGENT_CONSTRAIN_CONFIRM: u8 = 2;
+
+    fn encode(&self, buf: &mut Vec<u8>) -> Result<()> {
+        match self {
+            AddIdentityConstraint::Lifetime(duration) => {
+                buf.push(Self::SSH_AGENT_CONSTRAIN_LIFETIME);
+                let seconds = u32::try_from(duration.as_secs()).map_err(|_| {
+                    Error::InvalidMessage("Lifetime duration too large".to_string())
+                })?;
+                buf.extend_from_slice(&seconds.to_be_bytes());
+            }
+            AddIdentityConstraint::Confirm => {
+                buf.push(Self::SSH_AGENT_CONSTRAIN_CONFIRM);
+            }
+        }
+        Ok(())
+    }
 }
 
 impl<'a> From<PublicKey> for Identity<'a> {
@@ -139,6 +176,33 @@ impl<'a> Client {
     pub fn add_identity(&mut self, key: &PrivateKey) -> Result<()> {
         write_message(&mut self.socket, WriteMessage::AddIdentity(key))?;
         self.expect_success()
+    }
+
+    /// Add an identity to the connected ssh-agent with the given constraints.
+    ///
+    /// The constraints will be applied to the key, for example, a `Lifetime` constraint
+    /// will remove the key from the agent after the specified duration.
+    pub fn add_identity_with_constraints(
+        &mut self,
+        key: &PrivateKey,
+        constraints: &[AddIdentityConstraint],
+    ) -> Result<()> {
+        let mut encoded_constraints = Vec::new();
+        for constraint in constraints {
+            constraint.encode(&mut encoded_constraints)?;
+        }
+        write_message(
+            &mut self.socket,
+            WriteMessage::AddIdentityConstraints(key, &encoded_constraints),
+        )?;
+        self.expect_success()
+    }
+
+    /// Add an identity to the connected ssh-agent with a lifetime timeout.
+    ///
+    /// The key will be removed from the agent after the specified duration.
+    pub fn add_identity_with_timeout(&mut self, key: &PrivateKey, timeout: Duration) -> Result<()> {
+        self.add_identity_with_constraints(key, &[AddIdentityConstraint::Lifetime(timeout)])
     }
 
     /// Remove an identity from the connected ssh-agent.

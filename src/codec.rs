@@ -14,6 +14,7 @@ const SSH_AGENTC_SIGN_REQUEST: MessageTypeId = 13;
 const SSH_AGENTC_ADD_IDENTITY: MessageTypeId = 17;
 const SSH_AGENTC_REMOVE_IDENTITY: MessageTypeId = 18;
 const SSH_AGENTC_REMOVE_ALL_IDENTITIES: MessageTypeId = 19;
+const SSH_AGENTC_ADD_ID_CONSTRAINED: MessageTypeId = 25;
 
 const SSH_AGENT_FAILURE: MessageTypeId = 5;
 const SSH_AGENT_SUCCESS: MessageTypeId = 6;
@@ -37,6 +38,7 @@ pub enum WriteMessage<'a> {
     RequestIdentities,
     Sign(&'a Identity<'a>, &'a [u8]),
     AddIdentity(&'a PrivateKey),
+    AddIdentityConstraints(&'a PrivateKey, &'a [u8]),
     RemoveIdentity(&'a PrivateKey),
     RemoveAllIdentities,
 }
@@ -79,6 +81,16 @@ pub fn write_message(output: &mut dyn Write, message: WriteMessage) -> Result<()
             let comment = key.comment();
             write_u32(comment.len(), &mut buf)?;
             buf.write_all(comment.as_ref())?
+        }
+        WriteMessage::AddIdentityConstraints(key, constraints) => {
+            buf.write_all(&[SSH_AGENTC_ADD_ID_CONSTRAINED])?;
+            key.key_data().encode(&mut buf)?;
+
+            let comment = key.comment();
+            write_u32(comment.len(), &mut buf)?;
+            buf.write_all(comment.as_ref())?;
+
+            buf.write_all(constraints)?;
         }
         WriteMessage::RemoveIdentity(key) => {
             buf.write_all(&[SSH_AGENTC_REMOVE_IDENTITY])?;
@@ -592,5 +604,48 @@ mod test {
         }
 
         Ok(())
+    }
+
+    #[test]
+    fn test_add_identity_constraint_encode() {
+        use crate::AddIdentityConstraint;
+        use std::time::Duration;
+
+        let constraint = AddIdentityConstraint::Lifetime(Duration::from_secs(3600));
+        let mut buf = Vec::new();
+        constraint.encode(&mut buf).unwrap();
+
+        // Expected:
+        // Type (1 byte): 1 (SSH_AGENT_CONSTRAIN_LIFETIME)
+        // Lifetime (4 bytes, big-endian): 3600 (0x00000e10)
+        assert_eq!(buf, vec![1, 0, 0, 14, 16]);
+
+        let constraint_max = AddIdentityConstraint::Lifetime(Duration::from_secs(u32::MAX as u64));
+        let mut buf_max = Vec::new();
+        constraint_max.encode(&mut buf_max).unwrap();
+        assert_eq!(buf_max, vec![1, 255, 255, 255, 255]);
+
+        let constraint_too_large =
+            AddIdentityConstraint::Lifetime(Duration::from_secs(u32::MAX as u64 + 1));
+        let mut buf_too_large = Vec::new();
+        let result = constraint_too_large.encode(&mut buf_too_large);
+        assert!(result.is_err());
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "An invalid message was received: Lifetime duration too large"
+        );
+    }
+
+    #[test]
+    fn test_add_identity_constraint_confirm_encode() {
+        use crate::AddIdentityConstraint;
+
+        let constraint = AddIdentityConstraint::Confirm;
+        let mut buf = Vec::new();
+        constraint.encode(&mut buf).unwrap();
+
+        // Expected:
+        // Type (1 byte): 2 (SSH_AGENT_CONSTRAIN_CONFIRM)
+        assert_eq!(buf, vec![2]);
     }
 }

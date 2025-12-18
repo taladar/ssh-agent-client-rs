@@ -26,7 +26,7 @@ to instruct an ssh-agent to
 * sign an arbitrary message
 
 The following features have not yet been implemented
-* adding identities with constraints
+
 * the dedicated message to add smartcard keys using the `SSH_AGENTC_ADD_SMARTCARD_KEY` message. 
   However, in practice at least `resident` type smartcard keys from a device implementing `FIDO2`
   such as Yubikey series 5 is added using the regular message to add an identity, `SSH_AGENTC_ADD_IDENTITY`
